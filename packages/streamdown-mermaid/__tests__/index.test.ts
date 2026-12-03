@@ -144,12 +144,17 @@ describe("MermaidInstance", () => {
 });
 
 describe("Mermaid native defaults", () => {
-  it("should preserve existing defaults by default", () => {
+  it("should preserve existing defaults by default", async () => {
     const initializeSpy = vi.spyOn(mermaidLib, "initialize");
 
     try {
       const plugin = createMermaidPlugin();
-      plugin.getMermaid().initialize({});
+      const instance = plugin.getMermaid();
+      instance.initialize({});
+      await instance.render(
+        "native-defaults-1",
+        "graph TD\n  A[Start] --> B[End]"
+      );
 
       expect(initializeSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -165,7 +170,7 @@ describe("Mermaid native defaults", () => {
     }
   });
 
-  it("should omit theme and font when native defaults are enabled", () => {
+  it("should omit theme and font when native defaults are enabled", async () => {
     const initializeSpy = vi.spyOn(mermaidLib, "initialize");
 
     try {
@@ -173,7 +178,12 @@ describe("Mermaid native defaults", () => {
         useMermaidDefaults: true,
       });
 
-      plugin.getMermaid().initialize({});
+      const instance = plugin.getMermaid();
+      instance.initialize({});
+      await instance.render(
+        "native-defaults-2",
+        "graph TD\n  A[Start] --> B[End]"
+      );
 
       const config = initializeSpy.mock.calls.at(-1)?.[0];
 
@@ -189,7 +199,7 @@ describe("Mermaid native defaults", () => {
     }
   });
 
-  it("should allow explicit theme and font overrides in native mode", () => {
+  it("should allow explicit theme and font overrides in native mode", async () => {
     const initializeSpy = vi.spyOn(mermaidLib, "initialize");
 
     try {
@@ -201,7 +211,12 @@ describe("Mermaid native defaults", () => {
         },
       });
 
-      plugin.getMermaid().initialize({});
+      const instance = plugin.getMermaid();
+      instance.initialize({});
+      await instance.render(
+        "native-defaults-3",
+        "graph TD\n  A[Start] --> B[End]"
+      );
 
       expect(initializeSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -214,7 +229,7 @@ describe("Mermaid native defaults", () => {
     }
   });
 
-  it("should allow getMermaid config to override native defaults", () => {
+  it("should allow getMermaid config to override native defaults", async () => {
     const initializeSpy = vi.spyOn(mermaidLib, "initialize");
 
     try {
@@ -222,10 +237,12 @@ describe("Mermaid native defaults", () => {
         useMermaidDefaults: true,
       });
 
-      plugin.getMermaid({
-        theme: "dark",
-        fontFamily: "Inter",
-      });
+      await plugin
+        .getMermaid({
+          theme: "dark",
+          fontFamily: "Inter",
+        })
+        .render("native-defaults-override", "graph TD\n  A[Start] --> B[End]");
 
       expect(initializeSpy).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -238,6 +255,111 @@ describe("Mermaid native defaults", () => {
       );
     } finally {
       initializeSpy.mockRestore();
+    }
+  });
+});
+
+describe("loading mermaid", () => {
+  it("should import mermaid on the first render, not on import or configuration", async () => {
+    vi.resetModules();
+    let imports = 0;
+    const initialize = vi.fn();
+    const render = vi.fn().mockResolvedValue({ svg: "<svg></svg>" });
+    vi.doMock("mermaid", () => {
+      imports += 1;
+      return { default: { initialize, render } };
+    });
+
+    try {
+      const fresh = await import("../index");
+      const instance = fresh
+        .createMermaidPlugin()
+        .getMermaid({ theme: "dark" });
+      instance.initialize({ theme: "forest" });
+
+      expect(imports).toBe(0);
+      expect(initialize).not.toHaveBeenCalled();
+
+      await instance.render("first", "graph TD\n  A[Start] --> B[End]");
+      await instance.render("second", "graph TD\n  A[Start] --> B[End]");
+
+      expect(imports).toBe(1);
+      // The configuration set before the import reaches mermaid once.
+      expect(initialize).toHaveBeenCalledTimes(1);
+      expect(initialize).toHaveBeenCalledWith(
+        expect.objectContaining({ theme: "forest", securityLevel: "strict" })
+      );
+      expect(render).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
+    }
+  });
+
+  it("should give mermaid the configuration of the plugin that renders", async () => {
+    vi.resetModules();
+    const initialize = vi.fn();
+    const render = vi.fn().mockResolvedValue({ svg: "<svg></svg>" });
+    vi.doMock("mermaid", () => ({ default: { initialize, render } }));
+
+    try {
+      const fresh = await import("../index");
+      const light = fresh.createMermaidPlugin({ config: { theme: "default" } });
+      const dark = fresh.createMermaidPlugin({ config: { theme: "dark" } });
+
+      await light
+        .getMermaid()
+        .render("light-1", "graph TD\n  A[Start] --> B[End]");
+      await dark
+        .getMermaid()
+        .render("dark-1", "graph TD\n  A[Start] --> B[End]");
+      await light
+        .getMermaid()
+        .render("light-2", "graph TD\n  A[Start] --> B[End]");
+
+      expect(initialize.mock.calls.map(([config]) => config.theme)).toEqual([
+        "default",
+        "dark",
+        "default",
+      ]);
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
+    }
+  });
+
+  it("should try the import again after it failed", async () => {
+    vi.resetModules();
+    let attempts = 0;
+    vi.doMock("mermaid", () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("chunk failed to load");
+      }
+      return {
+        default: {
+          initialize: vi.fn(),
+          render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+        },
+      };
+    });
+
+    try {
+      const fresh = await import("../index");
+      const instance = fresh.createMermaidPlugin().getMermaid();
+
+      await expect(
+        instance.render("failed", "graph TD\n  A[Start] --> B[End]")
+      ).rejects.toThrow();
+      vi.resetModules();
+      await expect(
+        instance.render("retried", "graph TD\n  A[Start] --> B[End]")
+      ).resolves.toEqual({
+        svg: "<svg></svg>",
+      });
+    } finally {
+      vi.doUnmock("mermaid");
+      vi.resetModules();
     }
   });
 });

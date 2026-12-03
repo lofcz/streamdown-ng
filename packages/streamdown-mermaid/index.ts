@@ -1,12 +1,37 @@
 "use client";
 
 import type { MermaidConfig } from "mermaid";
-import mermaidLib from "mermaid";
+
+type MermaidLibrary = typeof import("mermaid").default;
+
+let mermaidLibrary: Promise<MermaidLibrary> | undefined;
+// Mermaid keeps one global configuration; this is the one it was last given.
+let activeConfig: MermaidConfig | undefined;
+
+/**
+ * Mermaid is imported on the first render, so a page that never draws a
+ * diagram never downloads it. A failed import is not remembered: the next
+ * render tries again.
+ */
+const loadMermaid = (): Promise<MermaidLibrary> => {
+  mermaidLibrary ??= import("mermaid").then(
+    (module) => module.default,
+    (error: unknown) => {
+      mermaidLibrary = undefined;
+      throw error;
+    }
+  );
+  return mermaidLibrary;
+};
 
 /**
  * Mermaid instance interface
  */
 export interface MermaidInstance {
+  /**
+   * Set the configuration of the next renders. Mermaid itself is loaded and
+   * configured when a diagram is rendered.
+   */
   initialize: (config: MermaidConfig) => void;
   render: (id: string, source: string) => Promise<{ svg: string }>;
 }
@@ -59,19 +84,18 @@ export function createMermaidPlugin(
           fontFamily: "monospace",
         }),
   };
-  let initialized = false;
   let currentConfig: MermaidConfig = { ...defaultConfig, ...options.config };
 
   const mermaidInstance: MermaidInstance = {
     initialize(config: MermaidConfig) {
       currentConfig = { ...defaultConfig, ...options.config, ...config };
-      mermaidLib.initialize(currentConfig);
-      initialized = true;
     },
     async render(id: string, source: string) {
-      if (!initialized) {
-        mermaidLib.initialize(currentConfig);
-        initialized = true;
+      const config = currentConfig;
+      const mermaidLib = await loadMermaid();
+      if (activeConfig !== config) {
+        mermaidLib.initialize(config);
+        activeConfig = config;
       }
       return await mermaidLib.render(id, source);
     },
