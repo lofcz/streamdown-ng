@@ -29,6 +29,9 @@
     "styles.css",
     "README.md"
   ],
+  "sideEffects": [
+    "*.css"
+  ],
   "homepage": "https://streamdown.ai",
   "repository": {
     "type": "git",

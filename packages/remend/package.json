@@ -15,6 +15,7 @@
     "dist",
     "README.md"
   ],
+  "sideEffects": false,
   "homepage": "https://streamdown.ai/docs/termination",
   "repository": {
     "type": "git",
