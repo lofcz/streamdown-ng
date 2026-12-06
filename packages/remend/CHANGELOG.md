@@ -1,5 +1,11 @@
 # remend
 
+## 1.4.8
+
+### Patch Changes
+
+- 553c633: Declare `sideEffects` in package manifests (`["*.css"]` for `@lofcz/streamdown` and `false` for all pure JS/TS workspace packages) so bundlers can tree-shake unused exports while preserving CSS imports.
+
 ## 1.4.7
 
 ### Patch Changes

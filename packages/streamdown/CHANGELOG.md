@@ -1,5 +1,12 @@
 # streamdown
 
+## 2.18.1
+
+### Patch Changes
+
+- 41fcc68: Enable cached GFM and mixed-child Markdown parsing inside custom container tags, add `blockTags` to unwrap paragraph wrappers around custom block components (with streaming support for nested/self-closing custom tags and quoted `>` attributes), and expose `data-streamdown="task-list-item"` with `data-checked` on GFM task list items.
+- 553c633: Declare `sideEffects` in package manifests (`["*.css"]` for `@lofcz/streamdown` and `false` for all pure JS/TS workspace packages) so bundlers can tree-shake unused exports while preserving CSS imports.
+
 ## 2.18.0
 
 ### Minor Changes
