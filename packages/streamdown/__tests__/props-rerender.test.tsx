@@ -154,6 +154,36 @@ describe("Streamdown prop changes with unchanged Markdown", () => {
         ).toBe("1");
       });
 
+      it("applies changed blockTags", () => {
+        const Card = ({
+          children,
+        }: ExtraProps & { children?: React.ReactNode }) => (
+          <div data-testid="card">{children}</div>
+        );
+        const { container, rerender } = render(
+          <Streamdown
+            allowedTags={{ card: [] }}
+            components={{ card: Card }}
+            mode={mode}
+          >
+            {"<card>Hello</card>"}
+          </Streamdown>
+        );
+        expect(container.querySelector("p [data-testid='card']")).toBeTruthy();
+        rerender(
+          <Streamdown
+            allowedTags={{ card: [] }}
+            blockTags={["card"]}
+            components={{ card: Card }}
+            mode={mode}
+          >
+            {"<card>Hello</card>"}
+          </Streamdown>
+        );
+        expect(container.querySelector("p [data-testid='card']")).toBeNull();
+        expect(container.querySelector("[data-testid='card']")).toBeTruthy();
+      });
+
       it("applies changed icons", () => {
         const Probe = ({
           children,
@@ -308,6 +338,7 @@ describe("Streamdown prop changes with unchanged Markdown", () => {
     };
     const props = () => ({
       allowedTags: { mention: ["user_id"] },
+      blockTags: ["card"],
       components: { p: Probe },
       controls: { code: { copy: true } },
       mermaid: { config: { theme: "default" as const } },

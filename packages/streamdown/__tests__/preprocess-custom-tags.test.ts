@@ -394,4 +394,34 @@ describe("fenced code inside custom tags", () => {
     expect(preprocessCustomTags(md, ["outer", "inner"])).toBe(padded);
     expect(preprocessCustomTags(md, ["inner", "outer"])).toBe(padded);
   });
+
+  it("should pad chained same-line nested containers in closed and streaming states", () => {
+    const tags = ["grid", "grid-item", "card"];
+    expect(
+      preprocessCustomTags(
+        "<grid><grid-item><card>\n**Hello**\n\n- one\n</card></grid-item></grid>",
+        tags
+      )
+    ).toBe(
+      "<grid>\n\n<grid-item>\n\n<card>\n\n**Hello**\n<!---->\n- one\n\n</card>\n\n</grid-item>\n\n</grid>\n\n"
+    );
+
+    expect(preprocessCustomTags("<grid><grid-item><card>\n**Hel", tags)).toBe(
+      "<grid>\n\n<grid-item>\n\n<card>\n\n**Hel"
+    );
+  });
+
+  it("should pad an unclosed outer tag even when an inner same-name tag is closed", () => {
+    const md = "<step>\n<step>\n**Inner**\n</step>\n\n**Outer**";
+    expect(preprocessCustomTags(md, ["step"])).toBe(
+      "<step>\n\n<step>\n\n**Inner**\n\n</step>\n\n\n<!---->\n**Outer**"
+    );
+  });
+
+  it("should support > inside quoted attributes", () => {
+    const md = '<step title="1 > 0">\n**Body**\n</step>';
+    expect(preprocessCustomTags(md, ["step"])).toBe(
+      '<step title="1 > 0">\n\n**Body**\n\n</step>\n\n'
+    );
+  });
 });

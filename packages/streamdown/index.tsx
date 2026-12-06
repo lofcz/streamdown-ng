@@ -353,6 +353,12 @@ export type StreamdownProps = Options & {
   /** Custom tags to allow through sanitization with their permitted attributes */
   allowedTags?: AllowedTags | undefined;
   /**
+   * Custom tag names rendered as block-level elements (`<div>`, `<section>`, etc.)
+   * that must not be wrapped inside a `<p>`. When any child of a paragraph
+   * matches a tag in `blockTags`, `MemoParagraph` unwraps the `<p>` wrapper.
+   */
+  blockTags?: string[] | undefined;
+  /**
    * Fallback component for HTML tags or `allowedTags` entries that have no
    * matching key in the `components` map. Built-in and explicit `components`
    * entries always win — this does not replace the default Tailwind renderers.
@@ -642,6 +648,24 @@ const getBlockAnimateOptions = (
   return { ...options, stagger: options.stagger ?? (smooth ? 0 : undefined) };
 };
 
+const createMarkdownInCustomTagsPluggable = (
+  markdownContainerTagNames: string[],
+  literalTagContent: string[] | undefined,
+  blockTagsList: string[] | undefined
+): Pluggable =>
+  blockTagsList
+    ? [
+        rehypeMarkdownInCustomTags,
+        markdownContainerTagNames,
+        literalTagContent ?? [],
+        blockTagsList,
+      ]
+    : [
+        rehypeMarkdownInCustomTags,
+        markdownContainerTagNames,
+        literalTagContent ?? [],
+      ];
+
 export type BlockProps = Options & {
   content: string;
   shouldParseIncompleteMarkdown: boolean;
@@ -905,6 +929,7 @@ export const Streamdown = memo(
     lineNumbers = true,
     codeBlockRawLanguages,
     allowedTags,
+    blockTags,
     fallbackComponent,
     literalTagContent,
     dataOnlyTags,
@@ -1012,19 +1037,20 @@ export const Streamdown = memo(
         result = preprocessLiteralTagContent(result, literalTagContent);
       }
 
-      // Self-closing rewrite still applies to literal/data-only tags: rehype-raw
-      // treats unknown `<tag />` as a container and swallows following text.
-      // The blank-line sandwich below stays off for those tags (see #615).
-      if (allowedTagNames.length > 0) {
-        result = rewriteSelfClosingCustomTags(result, allowedTagNames);
-      }
-
-      // Normalize multi-line custom tags: blank-line sandwich so nested markdown
-      // parses, plus <!----> placeholders for internal blank lines. Runs after
-      // literal escaping so those markers are not corrupted. dataOnlyTags and
-      // literalTagContent are excluded — they carry payload / raw text, not prose.
+      // Normalize multi-line custom tags BEFORE expanding self-closing tags:
+      // unexpanded `<tag />` stays distinct from `</tag>` during unclosed-tag
+      // tracking and still terminates paragraphs cleanly for sibling tags.
+      // dataOnlyTags and literalTagContent are excluded — they carry payload /
+      // raw text, not prose.
       if (markdownContainerTagNames.length > 0) {
         result = preprocessCustomTags(result, markdownContainerTagNames);
+      }
+
+      // Self-closing rewrite still applies to literal/data-only tags: rehype-raw
+      // treats unknown `<tag />` as a container and swallows following text.
+      // The blank-line sandwich above stays off for those tags (see #615).
+      if (allowedTagNames.length > 0) {
+        result = rewriteSelfClosingCustomTags(result, allowedTagNames);
       }
 
       // Extract `>>> ... <<<` callouts into single-line placeholder <div>s.
@@ -1321,6 +1347,19 @@ export const Streamdown = memo(
       return () => rehypeProtectIdentifiers({ componentTags, documentIds });
     }, [rawHtmlIdsKey, componentTagsKey]);
 
+    // Keep inline blockTags arrays from invalidating context or processor keys.
+    const blockTagsKey = blockTags?.length
+      ? JSON.stringify(blockTags.map((tag) => tag.toLowerCase()))
+      : "";
+    const blockTagsList = useMemo<string[] | undefined>(
+      () => (blockTagsKey ? (JSON.parse(blockTagsKey) as string[]) : undefined),
+      [blockTagsKey]
+    );
+    const blockTagsSet = useMemo<ReadonlySet<string> | undefined>(
+      () => (blockTagsList ? new Set<string>(blockTagsList) : undefined),
+      [blockTagsList]
+    );
+
     const mergedRehypePlugins = useMemo(() => {
       let result = rehypePlugins;
 
@@ -1341,11 +1380,11 @@ export const Streamdown = memo(
       if (markdownContainerTagNames.length > 0) {
         result = [
           ...result,
-          [
-            rehypeMarkdownInCustomTags,
+          createMarkdownInCustomTagsPluggable(
             markdownContainerTagNames,
-            literalTagContent ?? [],
-          ],
+            literalTagContent,
+            blockTagsList
+          ),
         ];
       }
 
@@ -1376,6 +1415,7 @@ export const Streamdown = memo(
       rehypePlugins,
       plugins?.math,
       allowedTags,
+      blockTagsList,
       markdownContainerTagNames,
       literalTagContent,
       dataOnlyTags,
@@ -1392,6 +1432,7 @@ export const Streamdown = memo(
     // Combined context value - single object reduces React tree overhead
     const contextValue = useMemo<StreamdownContextType>(
       () => ({
+        blockTags: blockTagsSet,
         calloutIcon,
         calloutStyle,
         codeBlockMaxHeight,
@@ -1420,6 +1461,7 @@ export const Streamdown = memo(
         rehypePlugins: mergedRehypePlugins,
       }),
       [
+        blockTagsSet,
         calloutIcon,
         calloutStyle,
         codeBlockMaxHeight,
@@ -1621,6 +1663,7 @@ export const Streamdown = memo(
     sameValue(prevProps.remarkPlugins, nextProps.remarkPlugins) &&
     sameValue(prevProps.rehypePlugins, nextProps.rehypePlugins) &&
     sameValue(prevProps.allowedTags, nextProps.allowedTags) &&
+    sameValue(prevProps.blockTags, nextProps.blockTags) &&
     sameValue(prevProps.icons, nextProps.icons) &&
     sameValue(prevProps.remend, nextProps.remend) &&
     sameRootAttributes(prevProps, nextProps)

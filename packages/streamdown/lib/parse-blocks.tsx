@@ -47,7 +47,10 @@ const getOpenTagPattern = (tagName: string): RegExp => {
   if (cached) {
     return cached;
   }
-  const pattern = new RegExp(`<${normalizedTag}(?=[\\s>/])[^>]*>`, "gi");
+  const pattern = new RegExp(
+    `<${normalizedTag}(?=[\\s>/])(?:"[^"]*"|'[^']*'|[^"'>])*>`,
+    "gi"
+  );
   openTagPatternCache.set(normalizedTag, pattern);
   return pattern;
 };
@@ -58,7 +61,10 @@ const getCloseTagPattern = (tagName: string): RegExp => {
   if (cached) {
     return cached;
   }
-  const pattern = new RegExp(`</${normalizedTag}(?=[\\s>])[^>]*>`, "gi");
+  const pattern = new RegExp(
+    `</${normalizedTag}(?=[\\s>])(?:"[^"]*"|'[^']*'|[^"'>])*>`,
+    "gi"
+  );
   closeTagPatternCache.set(normalizedTag, pattern);
   return pattern;
 };

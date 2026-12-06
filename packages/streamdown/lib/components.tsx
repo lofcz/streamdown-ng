@@ -285,6 +285,32 @@ MemoOl.displayName = "MarkdownOl";
 
 type LiProps = WithNode<JSX.IntrinsicElements["li"]>;
 
+/** Find the checked state of a GFM task list checkbox (handles tight and loose lists). */
+const findCheckboxChecked = (
+  children: React.ReactNode
+): boolean | undefined => {
+  const nodes = Array.isArray(children) ? children : [children];
+  for (const child of nodes) {
+    if (!isValidElement(child)) {
+      continue;
+    }
+    const childProps = propsOf(child);
+    const tagName =
+      childProps.node?.tagName ??
+      (typeof child.type === "string" ? child.type : undefined);
+    if (tagName === "input" && childProps.type === "checkbox") {
+      return Boolean(childProps.checked ?? childProps.defaultChecked);
+    }
+    if (tagName === "p") {
+      const nested = findCheckboxChecked(childProps.children);
+      if (nested !== undefined) {
+        return nested;
+      }
+    }
+  }
+  return undefined;
+};
+
 const MemoLi = memo<LiProps>(
   ({ children, className, node, ...props }: LiProps) => {
     const cn = useCn();
@@ -317,14 +343,17 @@ const MemoLi = memo<LiProps>(
     // bullet marker so the box isn't preceded by a stray dot, and lay the
     // checkbox + label out on one line with proper spacing.
     if (className?.includes("task-list-item")) {
+      const checkboxChecked = findCheckboxChecked(normalizedChildren);
+      const isTaskItem = checkboxChecked !== undefined;
       return (
         <li
           className={cn(
             "my-1 flex list-none items-center gap-2 [&>input]:m-0 [&>p]:inline",
             className
           )}
+          data-checked={isTaskItem ? String(checkboxChecked) : undefined}
           data-depth={depth > 0 ? depth - 1 : 0}
-          data-streamdown="list-item"
+          data-streamdown={isTaskItem ? "task-list-item" : "list-item"}
           {...props}
         >
           {normalizedChildren}
@@ -1337,8 +1366,39 @@ const MemoAlertTitle = memo<ParagraphProps>(
 );
 MemoAlertTitle.displayName = "MarkdownAlertTitle";
 
+const isBlockTagElement = (
+  child: React.ReactNode,
+  blockTags: ReadonlySet<string>,
+  registeredComponents: Options["components"]
+): boolean => {
+  if (!isValidElement(child)) {
+    return false;
+  }
+  const tagName = propsOf(child).node?.tagName?.toLowerCase();
+  if (tagName && blockTags.has(tagName)) {
+    return true;
+  }
+  if (
+    typeof child.type === "string" &&
+    blockTags.has(child.type.toLowerCase())
+  ) {
+    return true;
+  }
+  if (registeredComponents) {
+    for (const tag of blockTags) {
+      if (registeredComponents[tag] === child.type) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
 const MemoParagraph = memo<ParagraphProps>(
   ({ children, className, node, ...props }: ParagraphProps) => {
+    const { blockTags, components: registeredComponents } =
+      useContext(StreamdownContext);
+
     if (className?.includes("markdown-alert-title")) {
       return (
         <MemoAlertTitle className={className} node={node} {...props}>
@@ -1358,6 +1418,16 @@ const MemoParagraph = memo<ParagraphProps>(
     const validChildren = childArray.filter(
       (child) => child !== null && child !== undefined && child !== ""
     );
+
+    // Unwrap <p> when any child belongs to user-configured `blockTags`
+    if (
+      blockTags?.size &&
+      validChildren.some((child) =>
+        isBlockTagElement(child, blockTags, registeredComponents)
+      )
+    ) {
+      return <>{children}</>;
+    }
 
     // Check if there's exactly one child and it's a block-level element
     // (image or block code) to avoid wrapping in <p> which causes hydration errors

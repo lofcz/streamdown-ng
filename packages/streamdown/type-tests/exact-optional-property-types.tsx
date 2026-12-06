@@ -8,6 +8,7 @@
 import { Streamdown } from "../dist/index";
 
 interface MessageProps {
+  blockTags?: string[];
   caret?: "block" | "circle";
   className?: string;
   codeBlockMaxHeight?: number | string;
@@ -24,6 +25,7 @@ interface MessageProps {
 // Forwarding possibly-`undefined` optional props must type-check.
 export const Message = (props: MessageProps) => (
   <Streamdown
+    blockTags={props.blockTags}
     caret={props.caret}
     className={props.className}
     codeBlockMaxHeight={props.codeBlockMaxHeight}

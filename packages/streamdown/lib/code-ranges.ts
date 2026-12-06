@@ -213,7 +213,10 @@ export const replaceTagPairsOutsideCode = (
   tagName: string,
   replacer: (open: string, content: string, close: string) => string
 ): string => {
-  const openRe = new RegExp(`<${tagName}(?=[\\s>/])[^>]*>`, "gi");
+  const openRe = new RegExp(
+    `<${tagName}(?=[\\s>/])(?:"[^"]*"|'[^']*'|[^"'>])*>`,
+    "gi"
+  );
   const closeRe = new RegExp(`</${tagName}\\s*>`, "gi");
   const isInsideCode = createCodeRangeLookup(markdown);
 

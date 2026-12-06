@@ -209,6 +209,8 @@ export type PortalTarget = HTMLElement | null | (() => HTMLElement | null);
 
 // Combined context for better performance - reduces React tree depth from 5 nested providers to 1
 export interface StreamdownContextType {
+  /** Lowercase custom tag names rendered as block elements (unwrapped from `<p>`). */
+  blockTags?: ReadonlySet<string> | undefined;
   /** Icon resolver for custom callouts (`>>> (icon)[Title]{color}`). */
   calloutIcon?: CalloutIconResolver | undefined;
   /** Style resolver for custom callouts (background tint + accent). */

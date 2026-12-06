@@ -43,14 +43,39 @@ describe("GFM task lists", () => {
     const { container } = render(
       <Streamdown>{"- regular item\n- [ ] task item"}</Streamdown>
     );
-    const items = [
-      ...container.querySelectorAll('[data-streamdown="list-item"]'),
-    ];
-    const regular = items.find((i) => !i.className.includes("task-list-item"));
-    const task = items.find((i) => i.className.includes("task-list-item"));
+    const regular = container.querySelector('[data-streamdown="list-item"]');
+    const task = container.querySelector('[data-streamdown="task-list-item"]');
     // Regular item keeps its bullet; task item does not.
     expect(regular?.className).toContain("list-disc");
     expect(task?.className).toContain("list-none");
     expect(task?.className).not.toContain("list-disc");
+  });
+
+  it("sets data-streamdown='task-list-item' and data-checked='true'|'false'", () => {
+    const { container } = render(
+      <Streamdown>
+        {"- [x] Done\n- [ ] Todo\n\n- [x] Loose done\n\n  extra details"}
+      </Streamdown>
+    );
+
+    const items = container.querySelectorAll(
+      '[data-streamdown="task-list-item"]'
+    );
+    expect(items).toHaveLength(3);
+    expect(items[0].getAttribute("data-checked")).toBe("true");
+    expect(items[1].getAttribute("data-checked")).toBe("false");
+    expect(items[2].getAttribute("data-checked")).toBe("true");
+  });
+
+  it("keeps data-streamdown='list-item' for .task-list-item without a checkbox", () => {
+    const { container } = render(
+      <Streamdown mode="static">
+        {'<ul><li class="task-list-item">Not a checkbox</li></ul>'}
+      </Streamdown>
+    );
+
+    const item = container.querySelector("li.task-list-item");
+    expect(item?.getAttribute("data-streamdown")).toBe("list-item");
+    expect(item?.getAttribute("data-checked")).toBeNull();
   });
 });

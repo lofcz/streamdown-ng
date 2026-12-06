@@ -67,10 +67,8 @@ const MAX_CONTAINER_DEPTH = 256;
 const escapeRegExp = (value: string): string =>
   value.replace(REGEXP_METACHAR_RE, "\\$&");
 
-// An opening tag that is not self-closing: matches `<tag>` and `<tag a="b">`,
-// not `<tag />`.
-const openTagSource = (tagName: string): string =>
-  `<${escapeRegExp(tagName)}(?=[\\s>/])(?:[^>]*[^>/])?>`;
+// Matches tag attribute list safely even when quoted attribute values contain `>`.
+const TAG_ATTRS_PATTERN = `(?:"[^"]*"|'[^']*'|[^"'>])*`;
 
 // A run that a tag may follow at the start of its line, or after the closing
 // tag of a padded container, and still start a block: indentation, list
@@ -93,7 +91,7 @@ const LINE_MARKERS_RE =
 // to continue: a blank line, a heading, a thematic break or setext underline,
 // a code fence, or a lone tag, which may be part of an HTML block.
 const NO_PARAGRAPH_LINE_RE =
-  /^(?:$|#{1,6}(?:[ \t]|$)|([*_-])(?:[ \t]*\1){2,}$|=+$|-+$|`{3,}|~{3,}|<\/?[A-Za-z][^<>]*>$)/;
+  /^(?:$|#{1,6}(?:[ \t]|$)|([*_-])(?:[ \t]*\1){2,}$|=+$|-+$|`{3,}|~{3,}|<\/?[A-Za-z](?:"[^"]*"|'[^']*'|[^"'>])*>$)/;
 
 // Index of the last number in ascending `sorted` that is at most `value`.
 const findLastAtMost = (sorted: number[], value: number): number => {
@@ -174,7 +172,7 @@ const findFences = (text: string): [number, number][] => {
 };
 
 const SELF_CLOSING_END_RE = /\/\s*>$/;
-const TAG_NAME_RE = /^<([A-Za-z][\w:-]*)/;
+const SELF_CLOSING_LINE_END_RE = /\/>[ \t]*\n[ \t]*$/;
 
 // Every allowed pair with a multi-line body, in document order with an outer
 // pair before the pairs it contains. One scan pairs each closing tag with the
@@ -184,7 +182,7 @@ const TAG_NAME_RE = /^<([A-Za-z][\w:-]*)/;
 // Tags inside fenced code are code text, not markup, so they are skipped.
 const multilinePairs = (markdown: string, tagNames: string[]): Container[] => {
   const boundary = new RegExp(
-    `<(/?)(${tagNames.map(escapeRegExp).join("|")})(?=[\\s>/])[^>]*>`,
+    `<(/?)(${tagNames.map(escapeRegExp).join("|")})(?=[\\s>/])${TAG_ATTRS_PATTERN}>`,
     "gi"
   );
   const isInsideCode = createCodeRangeLookup(markdown);
@@ -309,8 +307,12 @@ const createLineScanner = (markdown: string) => {
   const startsBlock = (
     index: number,
     openEnd: number,
-    paddedEnd: number
+    paddedEnd: number,
+    paddedOpenEnd = -1
   ): boolean => {
+    if (paddedOpenEnd >= 0 && prefixEnd(paddedOpenEnd) === index) {
+      return true;
+    }
     const lineStart = lineStartOf(index);
     if (paddedEnd > lineStart && prefixEnd(paddedEnd) === index) {
       return true;
@@ -366,7 +368,13 @@ const parseContainers = (markdown: string, tagNames: string[]) => {
     ) {
       continue;
     }
-    pair.padded = startsBlock(pair.open, pair.openEnd, paddedEnd);
+    const parentPaddedOpenEnd = parent?.padded ? parent.openEnd : -1;
+    pair.padded = startsBlock(
+      pair.open,
+      pair.openEnd,
+      paddedEnd,
+      parentPaddedOpenEnd
+    );
     (parent ? parent.children : roots).push(pair);
     stack.push(pair);
   }
@@ -377,9 +385,18 @@ const parseContainers = (markdown: string, tagNames: string[]) => {
 
   return {
     roots,
-    startsBlock: (index: number, openEnd: number): boolean => {
+    startsBlock: (
+      index: number,
+      openEnd: number,
+      paddedOpenEnd = -1
+    ): boolean => {
       const i = findLastAtMost(paddedEnds, index);
-      return startsBlock(index, openEnd, i === -1 ? -1 : paddedEnds[i]);
+      return startsBlock(
+        index,
+        openEnd,
+        i === -1 ? -1 : paddedEnds[i],
+        paddedOpenEnd
+      );
     },
   };
 };
@@ -393,7 +410,8 @@ const parseContainers = (markdown: string, tagNames: string[]) => {
 // A nested tag padded before its parent already has the blank lines this
 // replacement would add. Mark a doubled newline that follows or precedes a tag
 // so only the parent's own blank lines become placeholders.
-const ALREADY_PADDED_RE = /(?<=<[^<>\n]*>)\n\n|\n\n(?=<)/g;
+const ALREADY_PADDED_RE =
+  /(?<=<(?:[^"'<>\n]|"[^"\n]*"|'[^'\n]*')*>)\n\n|\n\n(?=<)/g;
 
 const replaceBlankLines = (text: string): string => {
   const protect = (value: string): string =>
@@ -438,6 +456,87 @@ const normalizeClosedTag = (
 };
 
 /**
+ * Compute starting offsets of unclosed opening tags using per-tag-name stacks,
+ * so closed inner tags never mask an unclosed outer tag of the same name.
+ */
+const findUnclosedOpenStarts = (
+  markdown: string,
+  tagNames: string[],
+  isInsideCode: (index: number) => boolean
+): Set<number> => {
+  const boundary = new RegExp(
+    `<(/?)(${tagNames.map(escapeRegExp).join("|")})(?=[\\s>/])${TAG_ATTRS_PATTERN}>`,
+    "gi"
+  );
+  const openStacks = new Map<string, number[]>();
+
+  for (const match of markdown.matchAll(boundary)) {
+    if (isInsideCode(match.index)) {
+      continue;
+    }
+    const isClose = match[1] === "/";
+    if (!isClose && SELF_CLOSING_END_RE.test(match[0])) {
+      continue;
+    }
+    const name = match[2].toLowerCase();
+    let stack = openStacks.get(name);
+    if (isClose) {
+      stack?.pop();
+    } else {
+      if (!stack) {
+        stack = [];
+        openStacks.set(name, stack);
+      }
+      stack.push(match.index);
+    }
+  }
+
+  const unclosed = new Set<number>();
+  for (const indices of openStacks.values()) {
+    for (const idx of indices) {
+      unclosed.add(idx);
+    }
+  }
+  return unclosed;
+};
+
+interface UnclosedTagEmission {
+  emitted: string;
+  nextIndex: number;
+  padded: boolean;
+}
+
+const resolveUnclosedOpenTag = (
+  markdown: string,
+  fullOpen: string,
+  openEnd: number,
+  nestedOpenTagRe: RegExp,
+  nonSpace: RegExp
+): UnclosedTagEmission => {
+  if (openEnd === markdown.length) {
+    return { emitted: fullOpen, nextIndex: openEnd, padded: false };
+  }
+  if (markdown.startsWith("\n\n", openEnd)) {
+    return { emitted: `${fullOpen}\n\n`, nextIndex: openEnd + 2, padded: true };
+  }
+  if (markdown[openEnd] !== "\n") {
+    const nestedMatch =
+      markdown.indexOf("\n", openEnd) !== -1
+        ? nestedOpenTagRe.exec(markdown.slice(openEnd))
+        : null;
+    if (nestedMatch && !SELF_CLOSING_END_RE.test(nestedMatch[0])) {
+      return { emitted: `${fullOpen}\n\n`, nextIndex: openEnd, padded: true };
+    }
+    return { emitted: fullOpen, nextIndex: openEnd, padded: false };
+  }
+  nonSpace.lastIndex = openEnd + 1;
+  if (!nonSpace.test(markdown)) {
+    return { emitted: fullOpen, nextIndex: openEnd, padded: false };
+  }
+  return { emitted: `${fullOpen}\n\n`, nextIndex: openEnd + 1, padded: true };
+};
+
+/**
  * For unclosed opening tags that start a block (still streaming), ensure a
  * blank line follows the open tag when body content has started on a later
  * line. That ends the HTML block so the body can parse as markdown before the
@@ -448,116 +547,75 @@ const normalizeUnclosedOpenTags = (
   markdown: string,
   tagNames: string[]
 ): string => {
-  const openOnly = new RegExp(tagNames.map(openTagSource).join("|"), "gi");
-  let startsBlock: ((index: number, openEnd: number) => boolean) | undefined;
-  let lastCloses: Map<string, number> | undefined;
+  const escapedTags = tagNames.map(escapeRegExp).join("|");
+  const openOnly = new RegExp(
+    `<(${escapedTags})(?=[\\s>/])${TAG_ATTRS_PATTERN}>`,
+    "gi"
+  );
+  const nestedOpenTagRe = new RegExp(
+    `^[ \\t]*<(${escapedTags})(?=[\\s>/])${TAG_ATTRS_PATTERN}>`,
+    "i"
+  );
+  let startsBlock:
+    | ((index: number, openEnd: number, paddedOpenEnd?: number) => boolean)
+    | undefined;
+  let unclosedStarts: Set<number> | undefined;
   const isInsideCode = createCodeRangeLookup(markdown);
-  // Where the last closing tag of each name starts outside code, so checking
-  // for a tag's own close does not rescan the rest of the document for every
-  // open tag.
-  const findLastCloses = (): Map<string, number> => {
-    const closes = new Map<string, number>();
-    const closeRe = new RegExp(
-      `</(${tagNames.map(escapeRegExp).join("|")})\\s*>`,
-      "gi"
-    );
-    for (const close of markdown.matchAll(closeRe)) {
-      if (!isInsideCode(close.index)) {
-        closes.set(close[1].toLowerCase(), close.index);
-      }
-    }
-    return closes;
-  };
   const nonSpace = /\S/g;
 
   let result = "";
   let lastIndex = 0;
-  let match = openOnly.exec(markdown);
+  let paddedOpenEnd = -1;
 
-  // Text after the first handled tag is inside an unclosed body, so its blank
-  // lines become placeholders. Text before it is outside every tag.
-  // The segment keeps the `<` of the tag that ends it, so a blank line right
-  // before that tag is still recognized as padding (see ALREADY_PADDED_RE).
-  const appendUpTo = (index: number) => {
-    result +=
-      lastIndex === 0
-        ? markdown.slice(0, index)
-        : replaceBlankLines(markdown.slice(lastIndex, index + 1)).slice(0, -1);
-  };
-
-  while (match) {
+  for (
+    let match = openOnly.exec(markdown);
+    match !== null;
+    match = openOnly.exec(markdown)
+  ) {
     const fullOpen = match[0];
     const openEnd = match.index + fullOpen.length;
 
-    // A tag shown inside code is not an open tag.
-    if (isInsideCode(match.index)) {
-      match = openOnly.exec(markdown);
+    // Skip self-closing tags and tags shown inside code.
+    if (SELF_CLOSING_END_RE.test(fullOpen) || isInsideCode(match.index)) {
       continue;
     }
 
-    // A tag that follows text on its line is inline HTML, not a streaming
-    // container.
     startsBlock ??= parseContainers(markdown, tagNames).startsBlock;
-    if (!startsBlock(match.index, openEnd)) {
-      match = openOnly.exec(markdown);
+    if (!startsBlock(match.index, openEnd, paddedOpenEnd)) {
       continue;
     }
 
-    // The tag's own close tag, not any allowed one. A nested tag whose
-    // container is still unclosed has no close of its own and still needs the
-    // interrupt; checking any close skips it.
-    const name = (TAG_NAME_RE.exec(fullOpen)?.[1] ?? "").toLowerCase();
-    lastCloses ??= findLastCloses();
-    if ((lastCloses.get(name) ?? -1) >= openEnd) {
-      match = openOnly.exec(markdown);
+    unclosedStarts ??= findUnclosedOpenStarts(markdown, tagNames, isInsideCode);
+    if (!unclosedStarts.has(match.index)) {
       continue;
     }
 
-    appendUpTo(match.index);
-
-    // Already blank-line interrupted, or no body yet — leave the interrupt
-    // intact, but still normalize further blank lines inside the body.
-    if (openEnd === markdown.length) {
-      result += fullOpen;
-      lastIndex = openEnd;
-      match = openOnly.exec(markdown);
-      continue;
-    }
-    if (markdown.startsWith("\n\n", openEnd)) {
-      // Keep the leading "\n\n" interrupt; later blanks become placeholders.
-      // Keep scanning: a nested unclosed tag in the body needs its own
-      // interrupt.
-      result += `${fullOpen}\n\n`;
-      lastIndex = openEnd + 2;
-      match = openOnly.exec(markdown);
-      continue;
+    // Append preceding markdown, then separate from a preceding lone
+    // self-closing tag (`<badge />\n<card>`) so CommonMark closes its `<p>`.
+    result +=
+      lastIndex === 0
+        ? markdown.slice(0, match.index)
+        : replaceBlankLines(markdown.slice(lastIndex, match.index + 1)).slice(
+            0,
+            -1
+          );
+    if (SELF_CLOSING_LINE_END_RE.test(result)) {
+      result += "\n";
     }
 
-    // Body on same line as open (inline incomplete) — leave as-is so
-    // phrasing content can still bold once complete.
-    if (markdown[openEnd] !== "\n") {
-      result += fullOpen;
-      lastIndex = openEnd;
-      match = openOnly.exec(markdown);
-      continue;
+    const step = resolveUnclosedOpenTag(
+      markdown,
+      fullOpen,
+      openEnd,
+      nestedOpenTagRe,
+      nonSpace
+    );
+    result += step.emitted;
+    lastIndex = step.nextIndex;
+    if (step.padded) {
+      paddedOpenEnd = step.nextIndex;
+      openOnly.lastIndex = step.nextIndex;
     }
-
-    // Open + newline but no real body yet (still waiting for first chars).
-    nonSpace.lastIndex = openEnd + 1;
-    if (!nonSpace.test(markdown)) {
-      result += fullOpen;
-      lastIndex = openEnd;
-      match = openOnly.exec(markdown);
-      continue;
-    }
-
-    // Multi-line body without blank after open: insert blank line and keep
-    // scanning. A nested tag starts after this one and needs its own interrupt;
-    // stopping here leaves it unpadded.
-    result += `${fullOpen}\n\n`;
-    lastIndex = openEnd + 1;
-    openOnly.lastIndex = lastIndex;
-    match = openOnly.exec(markdown);
   }
 
   if (lastIndex === 0) {
@@ -582,8 +640,14 @@ const padRange = (
     const openTag = markdown.slice(open, openEnd);
     const closeTag = markdown.slice(closeStart, closeEnd);
     const inner = padRange(markdown, openEnd, closeStart, container.children);
+    const before = markdown.slice(cursor, open);
+    const separator =
+      container.padded && SELF_CLOSING_LINE_END_RE.test(result + before)
+        ? "\n"
+        : "";
     result +=
-      markdown.slice(cursor, open) +
+      before +
+      separator +
       (container.padded
         ? normalizeClosedTag(openTag, inner, closeTag)
         : openTag + inner + closeTag);
