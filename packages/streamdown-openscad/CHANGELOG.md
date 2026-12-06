@@ -1,5 +1,11 @@
 # @lofcz/streamdown-openscad
 
+## 0.3.1
+
+### Patch Changes
+
+- 553c633: Declare `sideEffects` in package manifests (`["*.css"]` for `@lofcz/streamdown` and `false` for all pure JS/TS workspace packages) so bundlers can tree-shake unused exports while preserving CSS imports.
+
 ## 0.3.0
 
 ### Minor Changes

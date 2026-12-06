@@ -1,5 +1,11 @@
 # @lofcz/streamdown-vega
 
+## 2.0.1
+
+### Patch Changes
+
+- 553c633: Declare `sideEffects` in package manifests (`["*.css"]` for `@lofcz/streamdown` and `false` for all pure JS/TS workspace packages) so bundlers can tree-shake unused exports while preserving CSS imports.
+
 ## 2.0.0
 
 ### Major Changes
