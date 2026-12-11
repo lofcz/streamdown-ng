@@ -266,6 +266,36 @@ describe("fenced code inside custom tags", () => {
 
   it.each([
     [
+      "a bold line",
+      "**Materials**\n<checklist>\n- a\n- b\n</checklist>",
+      "**Materials**\n\n<checklist>\n\n- a\n- b\n\n</checklist>\n\n",
+    ],
+    [
+      "a bold line while streaming",
+      "**Materials**\n<checklist>\n- a",
+      "**Materials**\n\n<checklist>\n\n- a",
+    ],
+    [
+      "a list item",
+      "- a\n<steps>\n1. b\n</steps>",
+      "- a\n\n<steps>\n\n1. b\n\n</steps>\n\n",
+    ],
+  ])("should let a block tag alone on its line interrupt %s", (_name, md, expected) => {
+    expect(
+      preprocessCustomTags(md, ["checklist", "steps"], ["checklist", "steps"])
+    ).toBe(expected);
+  });
+
+  it.each([
+    ["text follows its opening tag", "Text\n<verse>a\nb</verse> more"],
+    ["it is indented four spaces", "Text\n    <verse>\na\n</verse>"],
+    ["it is not a block tag", "Text\n<note>\na\n</note>"],
+  ])("should keep a tag that continues a paragraph inline when %s", (_name, md) => {
+    expect(preprocessCustomTags(md, ["verse", "note"], ["verse"])).toBe(md);
+  });
+
+  it.each([
+    [
       "a heading",
       "# Title\n<note>\n**b**\n</note>",
       "# Title\n<note>\n\n**b**\n\n</note>\n\n",

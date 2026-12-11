@@ -49,6 +49,13 @@
  *
  * 6. **Tags inside code** (fenced blocks, inline code spans) are ignored in
  *    every pass — they are examples being shown, not markup being used.
+ *
+ * 7. **Block tags interrupt paragraphs**: CommonMark lets an HTML block of a
+ *    block-level tag (`<div>`, `<ul>`, …) interrupt a paragraph, but not one
+ *    of an unknown tag, which stays inline HTML. A tag listed in `blockTags`
+ *    whose opening tag stands alone on its line gets the block-level rule: a
+ *    blank line is put before it so `**Materials**\n<checklist>` ends the
+ *    paragraph and opens the container, instead of leaving it empty.
  */
 
 import { createCodeRangeLookup, replaceOutsideCode } from "./code-ranges";
@@ -113,6 +120,9 @@ interface Container {
   children: Container[];
   closeEnd: number;
   closeStart: number;
+  // Whether it starts a block by interrupting the paragraph above it, so a
+  // blank line goes before the opening tag too.
+  interrupts: boolean;
   open: number;
   openEnd: number;
   // Whether the opening tag starts a block, so the pair gets padded.
@@ -232,6 +242,7 @@ const multilinePairs = (markdown: string, tagNames: string[]): Container[] => {
         closeEnd: end,
         children: [],
         padded: false,
+        interrupts: false,
       });
     }
   }
@@ -239,7 +250,22 @@ const multilinePairs = (markdown: string, tagNames: string[]): Container[] => {
   return pairs.sort((a, b) => a.open - b.open || b.closeEnd - a.closeEnd);
 };
 
-const createLineScanner = (markdown: string) => {
+/** How an opening tag relates to the block structure (see startsBlock). */
+const NOT_BLOCK = 0;
+const STARTS_BLOCK = 1;
+// Starts a block that interrupts the paragraph on the line above.
+const INTERRUPTS_PARAGRAPH = 2;
+type BlockStart =
+  | typeof NOT_BLOCK
+  | typeof STARTS_BLOCK
+  | typeof INTERRUPTS_PARAGRAPH;
+
+const TAG_NAME_RE = /[A-Za-z][\w-]*/y;
+
+const createLineScanner = (
+  markdown: string,
+  blockTagNames: ReadonlySet<string> | undefined
+) => {
   const prefixEnds = new Map<number, number>();
   // remark drops a byte order mark at the start of the document.
   const firstLineStart = markdown.startsWith("\uFEFF") ? 1 : 0;
@@ -286,6 +312,28 @@ const createLineScanner = (markdown: string) => {
     );
   };
 
+  // A block tag (see blockTagNames) alone on its line, indented by at most
+  // three spaces like any CommonMark block start, may interrupt a paragraph.
+  const interruptsParagraph = (
+    index: number,
+    openEnd: number,
+    lineStart: number
+  ): boolean => {
+    if (!blockTagNames?.size || index - lineStart > 3) {
+      return false;
+    }
+    if (markdown.slice(lineStart, index).trim() !== "") {
+      return false;
+    }
+    BLANK_REST_RE.lastIndex = openEnd;
+    if (!BLANK_REST_RE.test(markdown)) {
+      return false;
+    }
+    TAG_NAME_RE.lastIndex = index + 1;
+    const name = TAG_NAME_RE.exec(markdown)?.[0].toLowerCase();
+    return name !== undefined && blockTagNames.has(name);
+  };
+
   /**
    * Whether the opening tag at `index`, ending at `openEnd`, starts a block. It
    * does when only a block prefix run (see BLOCK_PREFIX_RE) precedes it on its
@@ -299,7 +347,8 @@ const createLineScanner = (markdown: string) => {
    * - The line continues a paragraph (a soft line break). CommonMark does not
    *   let an HTML block of this kind interrupt a paragraph, so padding would
    *   only end the paragraph after the opening tag and leave the tag empty. A
-   *   list marker before the tag starts a new item instead.
+   *   list marker before the tag starts a new item instead, and a block tag
+   *   alone on its line interrupts the paragraph (INTERRUPTS_PARAGRAPH).
    * - The line is indented or a list item, and text follows the opening tag.
    *   Padding would move that text to a new line without the item's indent,
    *   which ends the list.
@@ -309,26 +358,29 @@ const createLineScanner = (markdown: string) => {
     openEnd: number,
     paddedEnd: number,
     paddedOpenEnd = -1
-  ): boolean => {
+  ): BlockStart => {
     if (paddedOpenEnd >= 0 && prefixEnd(paddedOpenEnd) === index) {
-      return true;
+      return STARTS_BLOCK;
     }
     const lineStart = lineStartOf(index);
     if (paddedEnd > lineStart && prefixEnd(paddedEnd) === index) {
-      return true;
+      return STARTS_BLOCK;
     }
     if (prefixEnd(lineStart) !== index) {
-      return false;
+      return NOT_BLOCK;
     }
     LINE_LEAD_RE.lastIndex = lineStart;
     const [lead = "", listMarker] = LINE_LEAD_RE.exec(markdown) ?? [];
     BLANK_REST_RE.lastIndex = openEnd;
     if (lead && !BLANK_REST_RE.test(markdown)) {
-      return false;
+      return NOT_BLOCK;
     }
-    return (
-      listMarker !== undefined || !continuesParagraph(lineStart, paddedEnd)
-    );
+    if (listMarker !== undefined || !continuesParagraph(lineStart, paddedEnd)) {
+      return STARTS_BLOCK;
+    }
+    return interruptsParagraph(index, openEnd, lineStart)
+      ? INTERRUPTS_PARAGRAPH
+      : NOT_BLOCK;
   };
 
   return startsBlock;
@@ -341,8 +393,12 @@ const createLineScanner = (markdown: string) => {
  * that crosses an open container (`<a>\n<b>\n</a>\n</b>`) cannot nest, so it
  * is left as is, and so is a pair nested deeper than MAX_CONTAINER_DEPTH.
  */
-const parseContainers = (markdown: string, tagNames: string[]) => {
-  const startsBlock = createLineScanner(markdown);
+const parseContainers = (
+  markdown: string,
+  tagNames: string[],
+  blockTagNames: ReadonlySet<string> | undefined
+) => {
+  const startsBlock = createLineScanner(markdown, blockTagNames);
   const roots: Container[] = [];
   const stack: Container[] = [];
   const paddedEnds: number[] = [];
@@ -369,12 +425,14 @@ const parseContainers = (markdown: string, tagNames: string[]) => {
       continue;
     }
     const parentPaddedOpenEnd = parent?.padded ? parent.openEnd : -1;
-    pair.padded = startsBlock(
+    const start = startsBlock(
       pair.open,
       pair.openEnd,
       paddedEnd,
       parentPaddedOpenEnd
     );
+    pair.padded = start !== NOT_BLOCK;
+    pair.interrupts = start === INTERRUPTS_PARAGRAPH;
     (parent ? parent.children : roots).push(pair);
     stack.push(pair);
   }
@@ -389,7 +447,7 @@ const parseContainers = (markdown: string, tagNames: string[]) => {
       index: number,
       openEnd: number,
       paddedOpenEnd = -1
-    ): boolean => {
+    ): BlockStart => {
       const i = findLastAtMost(paddedEnds, index);
       return startsBlock(
         index,
@@ -545,7 +603,8 @@ const resolveUnclosedOpenTag = (
  */
 const normalizeUnclosedOpenTags = (
   markdown: string,
-  tagNames: string[]
+  tagNames: string[],
+  blockTagNames: ReadonlySet<string> | undefined
 ): string => {
   const escapedTags = tagNames.map(escapeRegExp).join("|");
   const openOnly = new RegExp(
@@ -557,7 +616,7 @@ const normalizeUnclosedOpenTags = (
     "i"
   );
   let startsBlock:
-    | ((index: number, openEnd: number, paddedOpenEnd?: number) => boolean)
+    | ((index: number, openEnd: number, paddedOpenEnd?: number) => BlockStart)
     | undefined;
   let unclosedStarts: Set<number> | undefined;
   const isInsideCode = createCodeRangeLookup(markdown);
@@ -580,8 +639,13 @@ const normalizeUnclosedOpenTags = (
       continue;
     }
 
-    startsBlock ??= parseContainers(markdown, tagNames).startsBlock;
-    if (!startsBlock(match.index, openEnd, paddedOpenEnd)) {
+    startsBlock ??= parseContainers(
+      markdown,
+      tagNames,
+      blockTagNames
+    ).startsBlock;
+    const start = startsBlock(match.index, openEnd, paddedOpenEnd);
+    if (start === NOT_BLOCK) {
       continue;
     }
 
@@ -599,7 +663,10 @@ const normalizeUnclosedOpenTags = (
             0,
             -1
           );
-    if (SELF_CLOSING_LINE_END_RE.test(result)) {
+    if (
+      start === INTERRUPTS_PARAGRAPH ||
+      SELF_CLOSING_LINE_END_RE.test(result)
+    ) {
       result += "\n";
     }
 
@@ -642,7 +709,8 @@ const padRange = (
     const inner = padRange(markdown, openEnd, closeStart, container.children);
     const before = markdown.slice(cursor, open);
     const separator =
-      container.padded && SELF_CLOSING_LINE_END_RE.test(result + before)
+      container.padded &&
+      (container.interrupts || SELF_CLOSING_LINE_END_RE.test(result + before))
         ? "\n"
         : "";
     result +=
@@ -656,8 +724,12 @@ const padRange = (
   return result + markdown.slice(cursor, to);
 };
 
-const normalizeClosedTags = (markdown: string, tagNames: string[]): string => {
-  const { roots } = parseContainers(markdown, tagNames);
+const normalizeClosedTags = (
+  markdown: string,
+  tagNames: string[],
+  blockTagNames: ReadonlySet<string> | undefined
+): string => {
+  const { roots } = parseContainers(markdown, tagNames, blockTagNames);
   if (!roots.length) {
     return markdown;
   }
@@ -695,14 +767,26 @@ export const rewriteSelfClosingCustomTags = (
 
 export const preprocessCustomTags = (
   markdown: string,
-  tagNames: string[]
+  tagNames: string[],
+  blockTags?: string[]
 ): string => {
   if (!tagNames.length) {
     return markdown;
   }
 
+  // Only container tags can be padded, so only those interrupt a paragraph.
+  const containerNames = new Set(tagNames.map((name) => name.toLowerCase()));
+  const blockTagNames = blockTags?.length
+    ? new Set(
+        blockTags
+          .map((name) => name.toLowerCase())
+          .filter((name) => containerNames.has(name))
+      )
+    : undefined;
+
   return normalizeUnclosedOpenTags(
-    normalizeClosedTags(markdown, tagNames),
-    tagNames
+    normalizeClosedTags(markdown, tagNames, blockTagNames),
+    tagNames,
+    blockTagNames
   );
 };

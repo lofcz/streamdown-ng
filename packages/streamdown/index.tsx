@@ -1014,6 +1014,15 @@ export const Streamdown = memo(
       return allowedTagNames.filter((t) => !skip.has(t.toLowerCase()));
     }, [allowedTagNames, dataOnlyTags, literalTagContent]);
 
+    // Keep inline blockTags arrays from invalidating context or processor keys.
+    const blockTagsKey = blockTags?.length
+      ? JSON.stringify(blockTags.map((tag) => tag.toLowerCase()))
+      : "";
+    const blockTagsList = useMemo<string[] | undefined>(
+      () => (blockTagsKey ? (JSON.parse(blockTagsKey) as string[]) : undefined),
+      [blockTagsKey]
+    );
+
     // Track raw (pre-remend) block parses so append-only streams can reuse
     // settled prefix blocks instead of re-lexing the entire document.
     const incrementalParseRef = useRef<IncrementalParseState | null>(null);
@@ -1043,7 +1052,11 @@ export const Streamdown = memo(
       // dataOnlyTags and literalTagContent are excluded — they carry payload /
       // raw text, not prose.
       if (markdownContainerTagNames.length > 0) {
-        result = preprocessCustomTags(result, markdownContainerTagNames);
+        result = preprocessCustomTags(
+          result,
+          markdownContainerTagNames,
+          blockTagsList
+        );
       }
 
       // Self-closing rewrite still applies to literal/data-only tags: rehype-raw
@@ -1063,6 +1076,7 @@ export const Streamdown = memo(
       return result;
     }, [
       allowedTagNames,
+      blockTagsList,
       children,
       markdownContainerTagNames,
       literalTagContent,
@@ -1347,14 +1361,6 @@ export const Streamdown = memo(
       return () => rehypeProtectIdentifiers({ componentTags, documentIds });
     }, [rawHtmlIdsKey, componentTagsKey]);
 
-    // Keep inline blockTags arrays from invalidating context or processor keys.
-    const blockTagsKey = blockTags?.length
-      ? JSON.stringify(blockTags.map((tag) => tag.toLowerCase()))
-      : "";
-    const blockTagsList = useMemo<string[] | undefined>(
-      () => (blockTagsKey ? (JSON.parse(blockTagsKey) as string[]) : undefined),
-      [blockTagsKey]
-    );
     const blockTagsSet = useMemo<ReadonlySet<string> | undefined>(
       () => (blockTagsList ? new Set<string>(blockTagsList) : undefined),
       [blockTagsList]

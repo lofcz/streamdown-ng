@@ -471,3 +471,34 @@ describe("streaming nested and self-closing custom tags", () => {
     ).toBe("streaming");
   });
 });
+
+const Checklist = (props: CustomComponentProps) => (
+  <div data-testid="checklist">{props.children as React.ReactNode}</div>
+);
+
+describe("blockTags interrupting a paragraph", () => {
+  it.each([
+    "static",
+    "streaming",
+  ] as const)("opens a block tag that stands on the line after a paragraph (%s)", async (mode) => {
+    const md =
+      "**Materials**\n<checklist>\n- [ ] Stone\n- [ ] Scales\n</checklist>\n\nDone.";
+    const { container } = render(
+      <Streamdown
+        allowedTags={{ checklist: [] }}
+        blockTags={["checklist"]}
+        components={{ checklist: Checklist }}
+        mode={mode}
+      >
+        {md}
+      </Streamdown>
+    );
+    await act(() => Promise.resolve());
+
+    const checklist = container.querySelector('[data-testid="checklist"]');
+    expect(checklist?.querySelectorAll("li")).toHaveLength(2);
+    expect(checklist?.textContent).not.toContain("Materials");
+    expect(container.textContent).toContain("Materials");
+    expect(container.textContent).toContain("Done.");
+  });
+});
