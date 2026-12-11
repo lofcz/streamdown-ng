@@ -1,5 +1,11 @@
 # streamdown
 
+## 2.18.2
+
+### Patch Changes
+
+- 8795ca6: A tag listed in `blockTags` whose opening tag stands alone on the line right after a paragraph line now opens its container, like a block-level HTML tag. Before, `**Materials**\n<checklist>\n- a\n</checklist>` left the tag inline in the paragraph, so the container rendered empty and its body fell outside it.
+
 ## 2.18.1
 
 ### Patch Changes
